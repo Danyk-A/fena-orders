@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { resetDatabase } from './reset-db.js';
+import { resetDatabase } from '../prisma/seed-lib.js';
 import { buildApp } from '../src/api/app.js';
 import { loadConfig } from '../src/config.js';
 import type { WorkerDeps } from '../src/deps.js';

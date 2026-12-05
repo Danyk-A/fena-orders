@@ -94,3 +94,26 @@ export async function seedDatabase(prisma: PrismaClient, data: SeedData = loadSe
 
   return { customers: data.customers.length, products: data.products.length };
 }
+
+/** Every application table. CASCADE handles foreign keys; the queue's own schema is left alone. */
+const APP_TABLES = [
+  'order_events',
+  'notifications',
+  'refunds',
+  'payment_attempts',
+  'order_items',
+  'orders',
+  'discount_coupons',
+  'products',
+  'customers',
+];
+
+/**
+ * Wipes all application data and loads the seed again: the demo starts fresh, and tests start
+ * from a known state. Jobs still queued for deleted rows are harmless: every handler skips
+ * rows that no longer exist.
+ */
+export async function resetDatabase(prisma: PrismaClient) {
+  await prisma.$executeRawUnsafe(`TRUNCATE ${APP_TABLES.join(', ')} CASCADE`);
+  return seedDatabase(prisma);
+}

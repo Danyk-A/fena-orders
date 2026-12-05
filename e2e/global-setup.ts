@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
-import { resetDatabase } from '../backend/test/reset-db';
+import { resetDatabase } from '../backend/prisma/seed-lib';
 import { E2E_DATABASE_URL } from './env';
 
 /** Fresh e2e database for every run: migrate, wipe, seed. */

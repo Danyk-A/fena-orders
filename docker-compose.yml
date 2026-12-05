@@ -1,0 +1,67 @@
+# Full local stack: `docker compose up --build`  ->  http://localhost:8080
+# Only the database (for `npm run dev`): `docker compose up -d db`
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fena
+      POSTGRES_PASSWORD: fena
+      POSTGRES_DB: fena
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # creates the extra databases used by integration and e2e tests
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fena -d fena"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-off job: applies migrations and seeds initial customers/products, then exits.
+  migrate:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["sh", "-c", "npx prisma migrate deploy && node dist/prisma/seed.js"]
+    environment: &backend-env
+      DATABASE_URL: postgresql://fena:fena@db:5432/fena
+      ORDER_PAYMENT_TTL_SECONDS: "600"
+      EMAIL_FAILURE_RATE: "0.3"
+      REFUND_FAILURE_RATE: "0"
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Stateless HTTP API. Can be scaled horizontally: `docker compose up --scale api=2`
+  api:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["node", "dist/src/api/server.js"]
+    environment:
+      <<: *backend-env
+      PORT: "3000"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Background worker: payment expiry, confirmation e-mails, refunds, reconciliation sweeps.
+  # Can be scaled independently of the API: `docker compose up --scale worker=2`
+  worker:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["node", "dist/src/worker/index.js"]
+    environment: *backend-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Static React build behind nginx, which also proxies /api to the API service.
+  web:
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    ports:
+      - "8080:80"
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  db-data:

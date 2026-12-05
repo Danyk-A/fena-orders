@@ -1,0 +1,231 @@
+generator client {
+  provider = "prisma-client-js"
+  // linux-musl is needed for the Alpine-based Docker image
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Existing data (owned by the Customers / Products modules, seeded from JSON)
+// ---------------------------------------------------------------------------
+
+enum Country {
+  GB
+  IE
+}
+
+enum Currency {
+  GBP
+  EUR
+}
+
+enum Category {
+  furniture
+  electronics
+}
+
+model Customer {
+  id                   String           @id
+  name                 String
+  email                String           @unique // stored lower-cased
+  deliveryCountry      Country
+  orderCurrency        Currency
+  completedOrdersCount Int              @default(0)
+  abandonedOrdersCount Int              @default(0)
+  discountCoupons      DiscountCoupon[]
+  orders               Order[]
+
+  @@map("customers")
+}
+
+model DiscountCoupon {
+  id                 String    @id @default(uuid())
+  customerId         String
+  customer           Customer  @relation(fields: [customerId], references: [id])
+  code               String
+  expired            Boolean   @default(false)
+  discountPercentage Decimal   @db.Decimal(5, 2)
+  category           Category?
+  // Extension: a coupon is single-use. It is held by an order from creation; released if the
+  // order expires unpaid, kept if the order is paid.
+  redeemedByOrderId  String?   @unique
+
+  @@unique([customerId, code])
+  @@map("discount_coupons")
+}
+
+model Product {
+  id                         String    @id
+  name                       String
+  shortDescription           String
+  inStock                    Int
+  allowSellingWhenOutOfStock Boolean   @default(false)
+  category                   Category?
+  // PriceList flattened into columns. Minor units, VAT excluded. NULL = not sold in that currency.
+  priceGbpMinor              Int?
+  priceEurMinor              Int?
+
+  @@map("products")
+}
+
+// ---------------------------------------------------------------------------
+// Orders module
+// ---------------------------------------------------------------------------
+
+enum OrderStatus {
+  pending // waiting for payment
+  confirmed // paid
+  cancelled // payment window expired
+  refunded
+}
+
+enum PaymentStatus {
+  pending // no attempt yet
+  failed // last attempt failed, can be retried until expiry
+  paid
+  expired
+  refund_pending
+  refunded
+}
+
+model Order {
+  id              String        @id
+  customerId      String
+  customer        Customer      @relation(fields: [customerId], references: [id])
+  // Snapshots taken at creation time so the order never changes when customer data changes.
+  customerEmail   String
+  customerName    String
+  deliveryCountry Country
+  currency        Currency
+  vatRateBps      Int // basis points: 2000 = 20%
+  couponCode      String?
+  couponPercent   Decimal?      @db.Decimal(5, 2)
+  subtotalMinor   Int
+  discountMinor   Int
+  vatMinor        Int
+  totalMinor      Int
+  status          OrderStatus   @default(pending)
+  paymentStatus   PaymentStatus @default(pending)
+  expiresAt       DateTime
+  paidAt          DateTime?
+  idempotencyKey  String?       @unique
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items         OrderItem[]
+  payments      PaymentAttempt[]
+  refund        Refund?
+  notifications Notification[]
+  events        OrderEvent[]
+
+  @@index([customerId, createdAt])
+  @@index([paymentStatus, expiresAt]) // used by the expiry sweeper
+  @@map("orders")
+}
+
+model OrderItem {
+  id                String    @id @default(uuid())
+  orderId           String
+  order             Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId         String
+  productName       String
+  category          Category?
+  quantity          Int
+  unitPriceMinor    Int
+  lineSubtotalMinor Int
+  discountMinor     Int
+  vatMinor          Int
+  lineTotalMinor    Int
+
+  @@map("order_items")
+}
+
+enum PaymentOutcome {
+  succeeded
+  failed
+}
+
+model PaymentAttempt {
+  id             String         @id @default(uuid())
+  orderId        String
+  order          Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  outcome        PaymentOutcome
+  amountMinor    Int
+  failureReason  String?
+  idempotencyKey String?        @unique
+  createdAt      DateTime       @default(now())
+
+  @@index([orderId])
+  @@map("payment_attempts")
+}
+
+enum RefundStatus {
+  requested
+  succeeded
+}
+
+model Refund {
+  id          String       @id @default(uuid())
+  orderId     String       @unique // full refunds only -> at most one per order
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status      RefundStatus @default(requested)
+  amountMinor Int
+  attempts       Int          @default(0)
+  lastError      String?
+  lastEnqueuedAt DateTime?
+  createdAt      DateTime     @default(now())
+  processedAt    DateTime?
+
+  @@index([status, lastEnqueuedAt])
+  @@map("refunds")
+}
+
+enum NotificationType {
+  order_confirmation
+  refund_confirmation
+}
+
+enum NotificationStatus {
+  pending
+  sent
+  failed // retries exhausted, moved to dead-letter; can be re-sent manually
+}
+
+// Doubles as a transactional outbox: the row is written in the same DB transaction as the
+// business change (e.g. payment), so a notification can never be lost even if enqueueing fails.
+model Notification {
+  id             String             @id @default(uuid())
+  orderId        String
+  order          Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  type           NotificationType
+  status         NotificationStatus @default(pending)
+  recipient      String
+  subject        String
+  body           String
+  attempts       Int                @default(0)
+  lastError      String?
+  lastEnqueuedAt DateTime?
+  sentAt         DateTime?
+  createdAt      DateTime           @default(now())
+
+  @@unique([orderId, type])
+  @@index([status, lastEnqueuedAt])
+  @@map("notifications")
+}
+
+// Append-only audit trail, shown as a timeline in the UI.
+model OrderEvent {
+  id        String   @id @default(uuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  type      String
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([orderId, createdAt])
+  @@map("order_events")
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@fena/backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:api": "tsx watch --env-file-if-exists=.env src/api/server.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=.env src/worker/index.ts",
+    "build": "prisma generate && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:seed": "tsx prisma/seed.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@prisma/client": "^6.19.3",
+    "fastify": "^5.12.8",
+    "pg-boss": "^10.4.2",
+    "pino": "^9.14.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "prisma": "^6.19.3",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

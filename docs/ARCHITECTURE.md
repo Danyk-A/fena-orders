@@ -99,6 +99,7 @@ stateDiagram-v2
   Pending --> Pending: payment failed
   Pending --> Confirmed: payment succeeded
   Pending --> Cancelled: 10 min passed (worker)<br/>stock + coupon released
+  Pending --> Cancelled: customer cancels<br/>stock + coupon released
   Confirmed --> RefundPending: refund requested
   RefundPending --> Refunded: worker: provider OK
 ```

@@ -79,19 +79,24 @@ Each one is marked **[given]** (from the brief / data) or **[assumed]** (my deci
  pending/pending ───────────► pending/failed ──────────► confirmed/paid ──────────► confirmed/refund_pending ─────────► refunded/refunded
         │   └─────────────────── pay(success) ──────────────▲
         │ 10 min passed (worker)
-        └──────────────► cancelled/expired          (order status / payment status)
+        ├──────────────► cancelled/expired          (order status / payment status)
+        │ customer cancels (before the deadline)
+        └──────────────► cancelled/cancelled
 ```
 
 - **[assumed]** Two separate statuses, because the brief asks for both "order" and "payment" status:
   - order: `pending` → `confirmed` | `cancelled` → `refunded`
-  - payment: `pending` → `failed` (retry allowed) → `paid` | `expired` → `refund_pending` → `refunded`
+  - payment: `pending` → `failed` (retry allowed) → `paid` | `expired` | `cancelled` → `refund_pending` → `refunded`
+- **[assumed]** The customer can cancel an unpaid order (pending or failed) until the payment
+  deadline. Cancel and expiry close the order the same way: stock and coupon released, counted
+  as abandoned. After the deadline it expires instead; after payment only a refund is possible.
 - **[assumed]** A failed payment does not cancel the order: the customer can retry until the
   10-minute window closes.
 - **[given]** 10 minutes after creation an unpaid order expires, regardless of the browser.
   **[assumed]** Payment is rejected after `expiresAt` even if the worker has not processed the
   expiry yet — the deadline is enforced by the data, not by the worker's timing.
 - **[assumed]** `completedOrdersCount` +1 on successful payment, `abandonedOrdersCount` +1 on
-  expiry. Refunds do not change these counters.
+  expiry or cancellation. Refunds do not change these counters.
 
 ### Notifications
 - **[given]** E-mail after successful payment; must not delay/affect payment; temporary failures
@@ -113,7 +118,8 @@ Each one is marked **[given]** (from the brief / data) or **[assumed]** (my deci
 | **DB row = source of truth, queue = delivery** (transactional outbox) | The notification / refund row is written in the same transaction as the business change. The job is enqueued after commit; if that fails or the job is lost, the worker's periodic sweep finds the row and re-enqueues it. Nothing depends on the queue being perfectly reliable. | Enqueue inside the transaction via pg-boss `db` option — couples the domain to pg-boss internals. |
 | **Compare-and-set state transitions** (`UPDATE … WHERE status IN (…)`) | Makes every transition atomic and idempotent without explicit locks; payment and expiry can race safely — exactly one wins. | `SELECT … FOR UPDATE` — also correct, but more code and longer-held locks. |
 | **Delayed job + periodic sweep for expiry** | Delayed job gives on-time expiry; the sweep (every minute) is the safety net if a job is lost. | Sweep only — simpler but up to 1 min late; delayed job only — no safety net. |
-| **Idempotency-Key header** on create order & payment | Clients retry on network errors; a retry must not create a second order or a second charge. | — |
+| **Idempotency-Key header** on create order & payment | Clients retry on network errors; a retry must not create a second order or a second charge. The key is bound to a fingerprint of the request: the same key with a different basket (or payment outcome) is rejected, not silently answered with the old order. | — |
+| **Expected total on order creation** | The customer agrees to the total shown in the preview. If prices changed in between, the order is rejected (`409 PRICE_CHANGED`) and the preview refreshed, instead of charging a different amount. | Re-price silently — simpler, but the customer pays a total they never saw. |
 | **Fastify + Zod + Prisma** | Fastify: fast, good TS support, built-in structured logging (pino). Zod: one place for request validation. Prisma: typed queries, migrations. | Express (older, less TS-friendly), TypeORM. |
 | **Stable library majors** (Prisma 6, TS 5.9, Vite 7, Vitest 3, pg-boss 10) | Newer majors exist (Prisma 8 RC, TS 7) but are release candidates / very fresh. For a deliverable that must "just run", stability beats novelty. | Latest everything. |
 
@@ -240,6 +246,33 @@ Chronological record of what was done and why.
 28. **Verified after refactoring:** typecheck clean; 54 backend tests (46 before + 8 new for
     the state machine); 6/6 e2e on desktop and mobile; Docker images rebuilt and smoke-tested.
     The worker shuts down gracefully on SIGTERM.
+
+### 2026-12-06 — Improvements after self-review
+29. **Git history in logical commits** (setup, backend, tests, frontend, e2e, docs) and
+    **GitHub Actions CI**: typecheck, Vitest on a Postgres service, Playwright, Docker build.
+    `.gitattributes` forces LF so Windows and CI see the same files.
+30. **Customer cancellation.** The brief asks for "available order actions"; an unpaid order had
+    only "pay". Cancel and expiry do the same thing (close an unpaid order, release stock and
+    coupon), so both now call one function, `closeUnpaidOrder`, a compare-and-set that differs
+    only in the deadline condition (cancel: before it, expiry: at or after it). Cancel vs payment
+    is race-free for the same reason as expiry vs payment (test: 10 concurrent rounds, exactly one
+    wins each time). New payment status `cancelled`; paying a cancelled order → `ORDER_CANCELLED`.
+    UI: "Cancel order" with a confirmation; stock and coupons are refreshed afterwards.
+31. **`npm run db:reset`**: wipe orders, restore seed stock and coupons, for repeatable demos.
+    The reset used by the tests moved next to the seed (`prisma/seed-lib.ts`), so tests, e2e and
+    the script share one implementation. Queued jobs for deleted rows are harmless: every handler
+    already skips rows that no longer exist.
+32. **Idempotency-Key fingerprint.** Before, a reused key returned the first order even if the new
+    request was a different basket, hiding a client bug. Now a sha256 of the canonical request
+    (normalised e-mail, merged and sorted items, upper-case coupon) is stored with the order. Same
+    meaning → same order; different basket → `422 IDEMPOTENCY_KEY_REUSED`. Payment: same key with a
+    different outcome is rejected the same way.
+33. **Price-change guard.** The basket sends the total it showed (`expectedTotalMinor`). If the
+    catalogue price changed between preview and order, the order is refused with
+    `409 PRICE_CHANGED` (details: expected and actual total), nothing is reserved, and the UI
+    refreshes the preview. Optional field, so API clients without a preview still work.
+34. **Verified:** typecheck clean; 68 backend tests (14 new: state machine, cancellation incl.
+    race, fingerprint, price change); 8/8 e2e on desktop and mobile (new: cancel returns stock).
 
 ---
 

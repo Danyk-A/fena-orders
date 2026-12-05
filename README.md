@@ -40,6 +40,9 @@ npm run db:seed                               # load customers & products
 npm run dev                                   # API :3000, worker, web :5173
 ```
 
+Start the demo again from clean data (orders deleted, stock and coupons restored):
+`npm run db:reset`. With Docker: `docker compose run --rm migrate node dist/prisma/reset.js`.
+
 Open **http://localhost:5173**.
 
 ### Try it
@@ -51,7 +54,8 @@ Open **http://localhost:5173**.
    e-mail move from *Sending* to *Sent*. Delivery fails at random (30%) to show retries; see
    **Mailbox**.
 4. **Request full refund**. The worker processes it asynchronously.
-5. Place another order and leave it unpaid: after 10 minutes it is cancelled by the worker, even
+5. Place another order and **Cancel** it: stock and the coupon return to the shop.
+6. Place one more and leave it unpaid: after 10 minutes it is cancelled by the worker, even
    with the browser closed. Set `ORDER_PAYMENT_TTL_SECONDS=60` to see it sooner.
 
 Seed data lives in [backend/prisma/seed-data.json](backend/prisma/seed-data.json), in the exact
@@ -85,9 +89,9 @@ purpose to confirm the tests catch it.
 
 | Level | Scenarios |
 |---|---|
-| **Unit**: pricing + order state machine (17) | VAT per country, category coupons, per-line half-up rounding, 100% coupon, invalid input · which actions each payment status allows, deadline is exclusive |
-| **Integration**: API + worker handlers on real Postgres (37) | Unknown e-mail, currency availability, stock & back-order, coupon rules · **concurrency**: last units never oversold, single-use coupon under parallel requests, 5 parallel payments → 1 charge · **idempotency** of order creation and payment · **expiry**: deadline enforced without the worker, stock/coupon released, payment-vs-expiry race in both orderings + concurrently · e-mail retry, dead-letter, re-send, sweep recovers lost jobs · refund flow · pagination |
-| **E2E**: Playwright, desktop + Pixel 7 (6) | Full journey: coupon → declined card → pay → e-mail sent → refund · unknown e-mail · order expires with the browser closed |
+| **Unit**: pricing + order state machine (19) | VAT per country, category coupons, per-line half-up rounding, 100% coupon, invalid input · which actions each payment status allows, deadline is exclusive |
+| **Integration**: API + worker handlers on real Postgres (49) | Unknown e-mail, currency availability, stock & back-order, coupon rules · **concurrency**: last units never oversold, single-use coupon under parallel requests, 5 parallel payments → 1 charge · **idempotency** of order creation and payment, key reuse for a different request rejected · **price changed** between preview and order · **cancellation**: releases stock/coupon, refused when paid/expired, cancel-vs-payment race · **expiry**: deadline enforced without the worker, stock/coupon released, payment-vs-expiry race in both orderings + concurrently · e-mail retry, dead-letter, re-send, sweep recovers lost jobs · refund flow · pagination |
+| **E2E**: Playwright, desktop + Pixel 7 (8) | Full journey: coupon → declined card → pay → e-mail sent → refund · unknown e-mail · order expires with the browser closed · cancel returns stock |
 
 ---
 
@@ -119,7 +123,12 @@ Full list is in [SPEC.md §2](docs/SPEC.md#2-business-rules--assumptions).
   held by a pending order and released if the order expires. A category coupon discounts only
   matching products.
 - A failed payment can be retried until the 10-minute window closes.
-- `completedOrdersCount` is incremented on payment and `abandonedOrdersCount` on expiry.
+- An unpaid order can be cancelled by the customer until its deadline (stock and coupon
+  released). A paid order can only be refunded.
+- If prices change between the preview and placing the order, the order is refused
+  (`PRICE_CHANGED`) and the preview refreshed. The customer never pays a total they did not see.
+- `completedOrdersCount` is incremented on payment and `abandonedOrdersCount` on expiry or
+  cancellation.
 
 ## Known limitations
 
@@ -130,7 +139,6 @@ Full list is in [SPEC.md §2](docs/SPEC.md#2-business-rules--assumptions).
   with signature verification. The payment state machine is ready for that.
 - **E-mail delivery is at-least-once.** A crash right after the provider accepted an e-mail can
   cause a duplicate. Mitigated by passing an idempotency key to the provider.
-- **Orders cannot be cancelled before payment.** Customers can only let them expire.
 - Prices are read live from the catalogue at order time. No price-change or promotion history.
 - List pagination is cursor-based in the API; the UI shows the first 50 orders.
 
@@ -150,7 +158,7 @@ Full list is in [SPEC.md §2](docs/SPEC.md#2-business-rules--assumptions).
   worker.
 - **Scale:** read replica for list/detail queries; move the queue to SQS/RabbitMQ when job
   volume outgrows Postgres; partition or archive old orders and events.
-- **Product:** customer-initiated cancellation, partial refunds, VAT rules per product
+- **Product:** partial refunds, VAT rules per product
   category (reduced rates), and multiple currencies per country.
 
 ## Project structure

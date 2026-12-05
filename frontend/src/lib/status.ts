@@ -20,6 +20,7 @@ export const PAYMENT_STATUS: Record<PaymentStatus, StatusLabel> = {
   failed: { label: 'Last attempt failed', tone: 'bad' },
   paid: { label: 'Paid', tone: 'good' },
   expired: { label: 'Expired', tone: 'bad' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
   refund_pending: { label: 'Refund in progress', tone: 'waiting' },
   refunded: { label: 'Refunded', tone: 'neutral' },
 };

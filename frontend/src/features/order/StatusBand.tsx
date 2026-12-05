@@ -21,6 +21,9 @@ export function StatusBand({ order, onDeadline }: { order: OrderDetails; onDeadl
       {order.paymentStatus === 'expired' && (
         <p className="status-band__note">This order was not paid in time and has been cancelled. Nothing was charged.</p>
       )}
+      {order.paymentStatus === 'cancelled' && (
+        <p className="status-band__note">You cancelled this order. Nothing was charged.</p>
+      )}
       {order.paymentStatus === 'refund_pending' && (
         <p className="status-band__note">We are processing your refund of {money(order.totalMinor, order.currency)}.</p>
       )}

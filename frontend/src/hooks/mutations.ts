@@ -1,5 +1,6 @@
 /** Write hooks: each one knows which cached data its change makes stale. */
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ApiError } from '../api/client';
 import { api } from '../api/endpoints';
 import { queryKeys } from '../api/queryKeys';
 import type { OrderDetails, OrderInput, PaymentOutcome } from '../api/types';
@@ -28,10 +29,17 @@ export function useCreateOrder({ onCreated }: { onCreated: (order: OrderDetails)
       void queryClient.invalidateQueries({ queryKey: queryKeys.orders.all });
       onCreated(order);
     },
+    onError: (error) => {
+      // Prices moved since the preview: refresh it so the customer sees the new total.
+      if (error instanceof ApiError && error.code === 'PRICE_CHANGED') {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.quotes });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.products.all });
+      }
+    },
   });
 }
 
-/** Pay and refund for one order. The response is the updated order, put straight into the cache. */
+/** Pay, cancel and refund for one order. The response is the updated order, put straight into the cache. */
 export function useOrderActions(orderId: string) {
   const queryClient = useQueryClient();
   const idempotency = useIdempotencyKey();
@@ -50,9 +58,19 @@ export function useOrderActions(orderId: string) {
     },
   });
 
+  const cancel = useMutation({
+    mutationFn: () => api.cancel(orderId),
+    onSuccess: (order) => {
+      applyUpdate(order);
+      // Stock and the coupon went back to the shop.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.products.all });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.customers.all });
+    },
+  });
   const refund = useMutation({ mutationFn: () => api.refund(orderId), onSuccess: applyUpdate });
 
-  return { pay, refund, isBusy: pay.isPending || refund.isPending, error: pay.error ?? refund.error };
+  const all = [pay, cancel, refund];
+  return { pay, cancel, refund, isBusy: all.some((m) => m.isPending), error: all.find((m) => m.error)?.error ?? null };
 }
 
 export function useResendNotification() {

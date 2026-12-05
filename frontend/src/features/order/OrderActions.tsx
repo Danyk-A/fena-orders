@@ -6,12 +6,17 @@ import { money } from '../../lib/format';
 
 /** Buttons for the actions the server says are available right now. */
 export function OrderActions({ order }: { order: OrderDetails }) {
-  const { pay, refund, isBusy, error } = useOrderActions(order.id);
+  const { pay, cancel, refund, isBusy, error } = useOrderActions(order.id);
   const total = money(order.totalMinor, order.currency);
   const canPay = order.availableActions.includes('pay');
+  const canCancel = order.availableActions.includes('cancel');
   const canRefund = order.availableActions.includes('refund');
 
-  if (!canPay && !canRefund) return null;
+  if (!canPay && !canCancel && !canRefund) return null;
+
+  const confirmCancel = () => {
+    if (confirm('Cancel this order? Nothing has been charged.')) cancel.mutate();
+  };
 
   const confirmRefund = () => {
     if (confirm(`Refund ${total} for the whole order?`)) refund.mutate();
@@ -28,6 +33,11 @@ export function OrderActions({ order }: { order: OrderDetails }) {
             Simulate declined card
           </Button>
         </>
+      )}
+      {canCancel && (
+        <Button variant="link" disabled={isBusy} onClick={confirmCancel}>
+          Cancel order
+        </Button>
       )}
       {canRefund && (
         <Button disabled={isBusy} onClick={confirmRefund}>

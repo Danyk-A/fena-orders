@@ -20,6 +20,8 @@ export const api = {
   pay: (id: string, outcome: PaymentOutcome, idempotencyKey: string) =>
     request<OrderDetails>(`/api/orders/${id}/payments`, { method: 'POST', body: { outcome }, idempotencyKey }),
 
+  cancel: (id: string) => request<OrderDetails>(`/api/orders/${id}/cancel`, { method: 'POST' }),
+
   refund: (id: string) => request<OrderDetails>(`/api/orders/${id}/refund`, { method: 'POST' }),
 
   notifications: () => request<Notification[]>('/api/notifications'),

@@ -88,3 +88,23 @@ test('an unpaid order expires on its own, even with the browser closed', async (
   await expect(fresh.getByRole('button', { name: /^Pay / })).toBeHidden();
   await expect(fresh.getByText('not paid in time')).toBeVisible();
 });
+
+test('a customer can cancel an unpaid order and the stock comes back', async ({ page }) => {
+  page.on('dialog', (d) => d.accept()); // cancel confirmation
+  await signIn(page, 'oliver@example.ie');
+  const stock = page.getByTestId('product-prd_usb_hub');
+  const before = await stock.textContent();
+
+  await addToBasket(page, 'prd_usb_hub');
+  await page.getByRole('button', { name: 'Place order' }).click();
+  await expect(page.getByTestId('order-status')).toHaveText('Awaiting payment');
+
+  await page.getByRole('button', { name: 'Cancel order' }).click();
+  await expect(page.getByTestId('order-status')).toHaveText('Cancelled');
+  await expect(page.getByTestId('payment-status')).toHaveText('Cancelled');
+  await expect(page.getByText('You cancelled this order')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Pay / })).toBeHidden();
+
+  await page.getByRole('link', { name: 'Shop', exact: true }).click();
+  await expect(stock).toHaveText(before!);
+});

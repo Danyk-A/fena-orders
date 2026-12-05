@@ -50,7 +50,7 @@ export function Basket({ customer, basket }: { customer: Customer; basket: Baske
           )}
           <ErrorMessage error={quote.error} />
           <ErrorMessage error={placeOrder.error} />
-          <Button variant="primary" block disabled={!canPlace} onClick={() => placeOrder.mutate(input)}>
+          <Button variant="primary" block disabled={!canPlace} onClick={() => placeOrder.mutate({ ...input, expectedTotalMinor: quote.data?.totalMinor })}>
             {placeOrder.isPending ? 'Placing order…' : 'Place order'}
           </Button>
           <p className="fine-print">You will have 10 minutes to pay. Unpaid orders are cancelled automatically.</p>

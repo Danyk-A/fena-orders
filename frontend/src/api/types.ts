@@ -4,9 +4,9 @@ export type Currency = 'GBP' | 'EUR';
 export type Country = 'GB' | 'IE';
 export type Category = 'furniture' | 'electronics' | null;
 export type OrderStatus = 'pending' | 'confirmed' | 'cancelled' | 'refunded';
-export type PaymentStatus = 'pending' | 'failed' | 'paid' | 'expired' | 'refund_pending' | 'refunded';
+export type PaymentStatus = 'pending' | 'failed' | 'paid' | 'expired' | 'cancelled' | 'refund_pending' | 'refunded';
 export type NotificationStatus = 'pending' | 'sent' | 'failed';
-export type OrderAction = 'pay' | 'refund';
+export type OrderAction = 'pay' | 'cancel' | 'refund';
 export type PaymentOutcome = 'success' | 'failure';
 
 export interface Coupon {
@@ -112,6 +112,8 @@ export interface OrderInput {
   email: string;
   items: { productId: string; quantity: number }[];
   couponCode?: string | null;
+  /** The total shown to the customer; the server refuses the order if prices changed since. */
+  expectedTotalMinor?: number;
 }
 
 export interface Page<T> {

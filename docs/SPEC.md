@@ -273,6 +273,14 @@ Chronological record of what was done and why.
     refreshes the preview. Optional field, so API clients without a preview still work.
 34. **Verified:** typecheck clean; 68 backend tests (14 new: state machine, cancellation incl.
     race, fingerprint, price change); 8/8 e2e on desktop and mobile (new: cancel returns stock).
+35. **First CI run found a real start-up bug.** E2E failed on GitHub with only "exit code 1":
+    server logs went to stdout, which Playwright hides. With `stdout: pipe` the cause was
+    visible: API and worker start together and both create the pg-boss queues; on a **fresh**
+    database pg-boss creates tables and indexes and the two transactions **deadlock** (`40P01`),
+    so the API crashed. Locally the queues already existed, so it never showed. In production
+    it would hit the first rollout of several replicas. Reproduced with a test (4 instances, fresh
+    schema, 5 rounds: failed every time), fixed by retrying queue creation on deadlock with a
+    short random pause (creating a queue is idempotent), test now passes.
 
 ---
 

@@ -44,7 +44,27 @@ export function createBoss(config: Config, role: 'api' | 'worker'): PgBoss {
 /** Retry policy for internal jobs (DB work): transient failures such as a DB failover. */
 const INTERNAL_JOB_RETRY = { retryLimit: 5, retryDelay: 5, retryBackoff: true } as const;
 
+const DEADLOCK = '40P01';
+const STARTUP_ATTEMPTS = 5;
+
+/**
+ * Every API and worker instance creates the queues on start. On a fresh database, instances
+ * starting together deadlock in pg-boss (each creates a queue's table and index); Postgres aborts
+ * one of them. Creating a queue is idempotent, so the loser simply tries again after a short,
+ * random pause.
+ */
 export async function createQueues(boss: PgBoss, config: Config): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await createQueuesOnce(boss, config);
+    } catch (err) {
+      if ((err as { code?: string }).code !== DEADLOCK || attempt >= STARTUP_ATTEMPTS) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 50 + Math.random() * 200 * attempt));
+    }
+  }
+}
+
+async function createQueuesOnce(boss: PgBoss, config: Config): Promise<void> {
   // create_queue is idempotent (ON CONFLICT DO NOTHING), so every instance can run this on start.
   // The dead-letter queue must exist before the queue that points to it.
   await boss.createQueue(JOBS.notificationDeadLetter);

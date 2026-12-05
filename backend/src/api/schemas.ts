@@ -14,6 +14,8 @@ export const orderInputSchema = z.object({
     .min(1, 'Add at least one product')
     .max(MAX_ITEMS_PER_ORDER),
   couponCode: z.string().trim().max(50).nullish(),
+  /** The total the customer saw. If prices changed since, the order is rejected instead of charging a different amount. */
+  expectedTotalMinor: z.number().int().min(0).optional(),
 });
 
 export const idParamSchema = z.object({ id: z.string().uuid() });

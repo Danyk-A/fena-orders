@@ -3,8 +3,9 @@
  * Shared by the price preview ("quote") and order creation, so both always agree.
  * Nothing is written here; reservations happen in the create-order transaction.
  */
+import { createHash } from 'node:crypto';
 import type { Currency, DiscountCoupon, Product } from '@prisma/client';
-import { CUSTOMER_NOT_FOUND_MESSAGE, findCustomerByEmail, type CustomerWithCoupons } from '../catalog/customers.js';
+import { CUSTOMER_NOT_FOUND_MESSAGE, findCustomerByEmail, normalizeEmail, type CustomerWithCoupons } from '../catalog/customers.js';
 import { hasStockFor, priceIn, visibleStock } from '../catalog/products.js';
 import type { Deps } from '../deps.js';
 import { couponAppliesTo, priceOrder, type PricedOrder, type PricingCoupon, type PricingLineInput } from '../domain/pricing.js';
@@ -14,6 +15,7 @@ export interface OrderInput {
   email: string;
   items: { productId: string; quantity: number }[];
   couponCode?: string | null;
+  expectedTotalMinor?: number;
 }
 
 export interface PreparedOrder {
@@ -40,6 +42,19 @@ export async function prepareOrder(deps: Deps, input: OrderInput): Promise<Prepa
   });
 
   return { customer, coupon, priced };
+}
+
+/**
+ * Stable hash of what is being ordered (who, which products, which coupon). Two requests that
+ * mean the same order have the same fingerprint, whatever the item order or e-mail casing.
+ */
+export function orderFingerprint(input: OrderInput): string {
+  const canonical = {
+    email: normalizeEmail(input.email),
+    items: mergeItems(input.items).sort((a, b) => a.productId.localeCompare(b.productId)),
+    coupon: input.couponCode?.trim().toUpperCase() || null,
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
 /** Same product added twice -> one line with the summed quantity. */

@@ -2,18 +2,20 @@ import { randomUUID } from 'node:crypto';
 import type { DiscountCoupon, Prisma } from '@prisma/client';
 import type { Deps } from '../../deps.js';
 import type { PricedLine } from '../../domain/pricing.js';
-import { isUniqueViolation, unprocessable } from '../../errors.js';
+import { conflict, isUniqueViolation, unprocessable } from '../../errors.js';
 import { enqueueExpiry } from '../enqueue.js';
 import { ORDER_EVENT, recordEvent } from '../events.js';
 import { getOrder } from '../queries.js';
-import { prepareOrder, type OrderInput, type PreparedOrder } from '../validation.js';
+import { orderFingerprint, prepareOrder, type OrderInput, type PreparedOrder } from '../validation.js';
 
 export async function createOrder(deps: Deps, input: OrderInput, idempotencyKey?: string) {
   // A retried request (e.g. the client timed out) returns the order created the first time.
-  const existing = await findByIdempotencyKey(deps, idempotencyKey);
+  const fingerprint = orderFingerprint(input);
+  const existing = await findByIdempotencyKey(deps, idempotencyKey, fingerprint);
   if (existing) return getOrder(deps, existing);
 
   const prepared = await prepareOrder(deps, input);
+  assertExpectedTotal(prepared, input.expectedTotalMinor);
   const orderId = randomUUID();
   const createdAt = deps.now();
   const expiresAt = new Date(createdAt.getTime() + deps.config.ORDER_PAYMENT_TTL_SECONDS * 1000);
@@ -22,12 +24,12 @@ export async function createOrder(deps: Deps, input: OrderInput, idempotencyKey?
     await deps.prisma.$transaction(async (tx) => {
       await reserveStock(tx, prepared.priced.lines);
       if (prepared.coupon) await claimCoupon(tx, prepared.coupon, orderId);
-      await tx.order.create({ data: orderData(orderId, prepared, { createdAt, expiresAt, idempotencyKey }) });
+      await tx.order.create({ data: orderData(orderId, prepared, { createdAt, expiresAt, idempotencyKey, fingerprint }) });
       await recordEvent(tx, orderId, ORDER_EVENT.created, 'Order created, awaiting payment.', createdAt);
     });
   } catch (err) {
     // A concurrent request with the same key won the race: return its order.
-    const winner = isUniqueViolation(err) ? await findByIdempotencyKey(deps, idempotencyKey) : null;
+    const winner = isUniqueViolation(err) ? await findByIdempotencyKey(deps, idempotencyKey, fingerprint) : null;
     if (winner) return getOrder(deps, winner);
     throw err;
   }
@@ -38,10 +40,27 @@ export async function createOrder(deps: Deps, input: OrderInput, idempotencyKey?
   return getOrder(deps, orderId);
 }
 
-async function findByIdempotencyKey(deps: Deps, key: string | undefined): Promise<string | null> {
+/**
+ * The key identifies one intended order. Reusing it for a different basket is a client bug:
+ * silently returning the old order would hide it, so it is rejected instead.
+ */
+async function findByIdempotencyKey(deps: Deps, key: string | undefined, fingerprint: string): Promise<string | null> {
   if (!key) return null;
-  const order = await deps.prisma.order.findUnique({ where: { idempotencyKey: key }, select: { id: true } });
-  return order?.id ?? null;
+  const order = await deps.prisma.order.findUnique({ where: { idempotencyKey: key }, select: { id: true, idempotencyFingerprint: true } });
+  if (!order) return null;
+  if (order.idempotencyFingerprint && order.idempotencyFingerprint !== fingerprint) {
+    throw unprocessable('IDEMPOTENCY_KEY_REUSED', 'Idempotency key was already used for a different order.');
+  }
+  return order.id;
+}
+
+/** Prices can change between the preview and placing the order: never charge a total the customer did not see. */
+function assertExpectedTotal({ priced }: PreparedOrder, expectedTotalMinor: number | undefined) {
+  if (expectedTotalMinor === undefined || expectedTotalMinor === priced.totalMinor) return;
+  throw conflict('PRICE_CHANGED', 'Prices have changed since you reviewed this order. Check the new total and place the order again.', {
+    expectedTotalMinor,
+    totalMinor: priced.totalMinor,
+  });
 }
 
 /**
@@ -73,7 +92,7 @@ async function claimCoupon(tx: Prisma.TransactionClient, coupon: DiscountCoupon,
 function orderData(
   id: string,
   { customer, coupon, priced }: PreparedOrder,
-  meta: { createdAt: Date; expiresAt: Date; idempotencyKey?: string },
+  meta: { createdAt: Date; expiresAt: Date; idempotencyKey?: string; fingerprint: string },
 ): Prisma.OrderUncheckedCreateInput {
   return {
     id,
@@ -92,6 +111,7 @@ function orderData(
     createdAt: meta.createdAt,
     expiresAt: meta.expiresAt,
     idempotencyKey: meta.idempotencyKey ?? null,
+    idempotencyFingerprint: meta.idempotencyKey ? meta.fingerprint : null,
     items: {
       create: priced.lines.map((l) => ({
         productId: l.productId,

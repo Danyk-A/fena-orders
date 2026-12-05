@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 /** Audit-trail event types shown on the order timeline. */
 export const ORDER_EVENT = {
   created: 'order.created',
+  cancelled: 'order.cancelled',
   paymentFailed: 'payment.failed',
   paymentSucceeded: 'payment.succeeded',
   paymentExpired: 'payment.expired',

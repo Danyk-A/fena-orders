@@ -14,7 +14,7 @@ export type PaymentOutcome = 'success' | 'failure';
 export const SIMULATED_DECLINE_REASON = 'Card declined (simulated)';
 
 export async function payOrder(deps: Deps, orderId: string, outcome: PaymentOutcome, idempotencyKey?: string) {
-  if (idempotencyKey && (await isReplay(deps, orderId, idempotencyKey))) return getOrder(deps, orderId);
+  if (idempotencyKey && (await isReplay(deps, orderId, outcome, idempotencyKey))) return getOrder(deps, orderId);
 
   const order = await deps.prisma.order.findUnique({ where: { id: orderId }, include: { items: true } });
   if (!order) throw notFound('ORDER_NOT_FOUND', 'Order not found.');
@@ -27,7 +27,7 @@ export async function payOrder(deps: Deps, orderId: string, outcome: PaymentOutc
       await tx.paymentAttempt.create({
         data: {
           orderId,
-          outcome: outcome === 'success' ? 'succeeded' : 'failed',
+          outcome: toAttemptOutcome(outcome),
           amountMinor: order.totalMinor,
           failureReason: outcome === 'success' ? null : SIMULATED_DECLINE_REASON,
           idempotencyKey: idempotencyKey ?? null,
@@ -62,12 +62,16 @@ export async function payOrder(deps: Deps, orderId: string, outcome: PaymentOutc
   return getOrder(deps, orderId);
 }
 
-async function isReplay(deps: Deps, orderId: string, idempotencyKey: string): Promise<boolean> {
+/** A replay must be the same request: same order and same outcome. Anything else is a client bug. */
+async function isReplay(deps: Deps, orderId: string, outcome: PaymentOutcome, idempotencyKey: string): Promise<boolean> {
   const previous = await deps.prisma.paymentAttempt.findUnique({ where: { idempotencyKey } });
   if (!previous) return false;
-  if (previous.orderId !== orderId) throw unprocessable('IDEMPOTENCY_KEY_REUSED', 'Idempotency key was used for another order.');
+  const sameRequest = previous.orderId === orderId && previous.outcome === toAttemptOutcome(outcome);
+  if (!sameRequest) throw unprocessable('IDEMPOTENCY_KEY_REUSED', 'Idempotency key was already used for a different payment.');
   return true;
 }
+
+const toAttemptOutcome = (outcome: PaymentOutcome) => (outcome === 'success' ? 'succeeded' : 'failed');
 
 /**
  * Compare-and-set on the payment status. This single statement is what makes payment and expiry
@@ -84,6 +88,7 @@ async function markPaymentResult(tx: Prisma.TransactionClient, orderId: string, 
 
 function explainNotPayable(order: Order, now: Date): AppError {
   if (wasPaid(order)) return conflict('ORDER_ALREADY_PAID', 'This order has already been paid.');
+  if (order.paymentStatus === 'cancelled') return conflict('ORDER_CANCELLED', 'This order has been cancelled.');
   if (order.paymentStatus === 'expired' || isPastDeadline(order, now)) {
     return conflict('ORDER_EXPIRED', 'The payment window for this order has expired.');
   }

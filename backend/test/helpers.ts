@@ -80,7 +80,7 @@ export type TestContext = Awaited<ReturnType<typeof setupTest>>;
 
 export async function createOrder(
   ctx: TestContext,
-  body: { email?: string; items?: { productId: string; quantity: number }[]; couponCode?: string },
+  body: { email?: string; items?: { productId: string; quantity: number }[]; couponCode?: string; expectedTotalMinor?: number },
   headers: Record<string, string> = {},
 ) {
   return ctx.app.inject({
@@ -93,6 +93,10 @@ export async function createOrder(
 
 export async function pay(ctx: TestContext, orderId: string, outcome: 'success' | 'failure', headers: Record<string, string> = {}) {
   return ctx.app.inject({ method: 'POST', url: `/api/orders/${orderId}/payments`, headers, payload: { outcome } });
+}
+
+export async function cancel(ctx: TestContext, orderId: string) {
+  return ctx.app.inject({ method: 'POST', url: `/api/orders/${orderId}/cancel` });
 }
 
 export const stockOf = async (id: string) => (await prisma.product.findUniqueOrThrow({ where: { id } })).inStock;

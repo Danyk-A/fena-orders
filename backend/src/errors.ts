@@ -13,7 +13,7 @@ export class AppError extends Error {
 
 export const notFound = (code: string, message: string) => new AppError(404, code, message);
 export const unprocessable = (code: string, message: string, details?: unknown) => new AppError(422, code, message, details);
-export const conflict = (code: string, message: string) => new AppError(409, code, message);
+export const conflict = (code: string, message: string, details?: unknown) => new AppError(409, code, message, details);
 
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

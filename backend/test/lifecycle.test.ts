@@ -8,7 +8,7 @@ import { expireOrder } from '../src/orders/jobs/expire-order.js';
 import { processRefund } from '../src/orders/jobs/process-refund.js';
 import { sweep } from '../src/orders/jobs/sweep.js';
 import { JOBS } from '../src/queue/queue.js';
-import { createOrder, pay, prisma, setupTest, stockOf, type TestContext } from './helpers.js';
+import { cancel, createOrder, pay, prisma, setupTest, stockOf, type TestContext } from './helpers.js';
 
 const MIN = 60 * 1000;
 let ctx: TestContext;
@@ -23,7 +23,7 @@ describe('payment', () => {
     const order = (await createOrder(ctx, {})).json();
 
     const failed = (await pay(ctx, order.id, 'failure')).json();
-    expect(failed).toMatchObject({ status: 'pending', paymentStatus: 'failed', availableActions: ['pay'] });
+    expect(failed).toMatchObject({ status: 'pending', paymentStatus: 'failed', availableActions: ['pay', 'cancel'] });
 
     const paid = (await pay(ctx, order.id, 'success')).json();
     expect(paid).toMatchObject({ status: 'confirmed', paymentStatus: 'paid', availableActions: ['refund'] });
@@ -53,6 +53,64 @@ describe('payment', () => {
     const result = await sweep(ctx.deps);
     expect(result.notificationsRequeued).toBe(1);
     expect(ctx.queue.of(JOBS.sendNotification)).toHaveLength(1);
+  });
+});
+
+describe('cancellation by the customer', () => {
+  it('cancels an unpaid order and releases stock and coupon', async () => {
+    const order = (await createOrder(ctx, { couponCode: 'WELCOME10', items: [{ productId: 'prd_oak_table', quantity: 2 }] })).json();
+    expect(order.availableActions).toEqual(['pay', 'cancel']);
+
+    const res = await cancel(ctx, order.id);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'cancelled', paymentStatus: 'cancelled', availableActions: [] });
+    expect(res.json().events.map((e: { type: string }) => e.type)).toContain('order.cancelled');
+    expect(await stockOf('prd_oak_table')).toBe(5);
+    expect(await prisma.discountCoupon.findFirst({ where: { code: 'WELCOME10' } })).toMatchObject({ redeemedByOrderId: null });
+    expect((await customer()).abandonedOrdersCount).toBe(1);
+  });
+
+  it('can cancel after a declined payment', async () => {
+    const order = (await createOrder(ctx, {})).json();
+    await pay(ctx, order.id, 'failure');
+    expect((await cancel(ctx, order.id)).statusCode).toBe(200);
+  });
+
+  it.each([
+    ['a paid order', async (id: string) => void (await pay(ctx, id, 'success')), 'ORDER_ALREADY_PAID'],
+    ['a cancelled order', async (id: string) => void (await cancel(ctx, id)), 'ORDER_ALREADY_CANCELLED'],
+    ['an order past its payment deadline', async () => ctx.advance(10 * MIN), 'ORDER_EXPIRED'],
+  ])('refuses to cancel %s', async (_, arrange, code) => {
+    const order = (await createOrder(ctx, {})).json();
+    await arrange(order.id);
+    const before = await stockOf('prd_oak_table');
+
+    const res = await cancel(ctx, order.id);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe(code);
+    expect(await stockOf('prd_oak_table')).toBe(before); // nothing released twice
+  });
+
+  it('rejects payment of a cancelled order', async () => {
+    const order = (await createOrder(ctx, {})).json();
+    await cancel(ctx, order.id);
+    const res = await pay(ctx, order.id, 'success');
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('ORDER_CANCELLED');
+    expect(await prisma.paymentAttempt.count()).toBe(0);
+  });
+
+  it('cancel and payment running concurrently: exactly one wins', async () => {
+    for (let i = 0; i < 10; i++) {
+      const order = (await createOrder(ctx, { items: [{ productId: 'prd_usb_hub', quantity: 1 }] })).json();
+      const [payRes, cancelRes] = await Promise.all([pay(ctx, order.id, 'success'), cancel(ctx, order.id)]);
+
+      expect([payRes.statusCode, cancelRes.statusCode].sort()).toEqual([200, 409]);
+      const final = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+      expect(final.paymentStatus).toBe(payRes.statusCode === 200 ? 'paid' : 'cancelled');
+    }
+    const paidCount = await prisma.order.count({ where: { paymentStatus: 'paid' } });
+    expect(await stockOf('prd_usb_hub')).toBe(100 - paidCount);
   });
 });
 

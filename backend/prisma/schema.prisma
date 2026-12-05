@@ -79,7 +79,7 @@ model Product {
 enum OrderStatus {
   pending // waiting for payment
   confirmed // paid
-  cancelled // payment window expired
+  cancelled // payment window expired, or cancelled by the customer
   refunded
 }
 
@@ -88,6 +88,7 @@ enum PaymentStatus {
   failed // last attempt failed, can be retried until expiry
   paid
   expired
+  cancelled // cancelled by the customer before paying
   refund_pending
   refunded
 }
@@ -113,6 +114,8 @@ model Order {
   expiresAt       DateTime
   paidAt          DateTime?
   idempotencyKey  String?       @unique
+  // Hash of the request the key was first used with: the same key with a different basket is rejected.
+  idempotencyFingerprint String?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 

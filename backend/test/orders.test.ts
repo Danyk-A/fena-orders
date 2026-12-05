@@ -35,7 +35,7 @@ describe('order creation', () => {
       totalMinor: 32_897 + 7_567,
       status: 'pending',
       paymentStatus: 'pending',
-      availableActions: ['pay'],
+      availableActions: ['pay', 'cancel'],
     });
     expect(new Date(order.expiresAt).getTime() - ctx.clock.now.getTime()).toBe(10 * 60 * 1000);
   });
@@ -182,11 +182,58 @@ describe('idempotency', () => {
     expect(await prisma.order.count()).toBe(1);
   });
 
+  it('treats the same basket in another item order or e-mail casing as the same request', async () => {
+    const items = [{ productId: 'prd_oak_table', quantity: 1 }, { productId: 'prd_usb_hub', quantity: 2 }];
+    const a = await createOrder(ctx, { items }, { 'idempotency-key': 'k-3' });
+    const b = await createOrder(ctx, { email: 'ALICE@example.com', items: [...items].reverse() }, { 'idempotency-key': 'k-3' });
+    expect(b.json().id).toBe(a.json().id);
+  });
+
+  it('rejects a key reused for a different basket instead of returning the old order', async () => {
+    await createOrder(ctx, {}, { 'idempotency-key': 'k-4' });
+    const res = await createOrder(ctx, { items: [{ productId: 'prd_oak_table', quantity: 2 }] }, { 'idempotency-key': 'k-4' });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(await prisma.order.count()).toBe(1);
+  });
+
+  it('rejects a payment key reused with a different outcome', async () => {
+    const order = (await createOrder(ctx, {})).json();
+    await pay(ctx, order.id, 'failure', { 'idempotency-key': 'p-2' });
+    const res = await pay(ctx, order.id, 'success', { 'idempotency-key': 'p-2' });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).paymentStatus).toBe('failed');
+  });
+
   it('does not record a second payment attempt for a retried payment request', async () => {
     const order = (await createOrder(ctx, {})).json();
     await pay(ctx, order.id, 'failure', { 'idempotency-key': 'p-1' });
     const retry = await pay(ctx, order.id, 'failure', { 'idempotency-key': 'p-1' });
     expect(retry.statusCode).toBe(200);
     expect(await prisma.paymentAttempt.count()).toBe(1);
+  });
+});
+
+describe('price changes between review and order', () => {
+  const quote = async () =>
+    (await ctx.app.inject({ method: 'POST', url: '/api/orders/quote', payload: { email: 'alice@example.com', items: [{ productId: 'prd_oak_table', quantity: 1 }] } })).json();
+
+  it('creates the order when the total the customer saw is still right', async () => {
+    const { totalMinor } = await quote();
+    const res = await createOrder(ctx, { expectedTotalMinor: totalMinor });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().totalMinor).toBe(totalMinor);
+  });
+
+  it('refuses to charge a different total and reserves nothing', async () => {
+    const { totalMinor } = await quote();
+    await prisma.product.update({ where: { id: 'prd_oak_table' }, data: { priceGbpMinor: { increment: 1000 } } });
+
+    const res = await createOrder(ctx, { expectedTotalMinor: totalMinor });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: 'PRICE_CHANGED', details: { expectedTotalMinor: totalMinor, totalMinor: totalMinor + 1200 } });
+    expect(await prisma.order.count()).toBe(0);
+    expect(await stockOf('prd_oak_table')).toBe(5);
   });
 });

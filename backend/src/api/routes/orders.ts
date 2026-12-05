@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Deps } from '../../deps.js';
+import { cancelOrder } from '../../orders/commands/cancel-order.js';
 import { createOrder } from '../../orders/commands/create-order.js';
 import { payOrder } from '../../orders/commands/pay-order.js';
 import { requestRefund } from '../../orders/commands/request-refund.js';
@@ -25,6 +26,9 @@ export function orderRoutes(app: FastifyInstance, deps: Deps) {
     const { outcome } = paymentBodySchema.parse(req.body);
     return payOrder(deps, id, outcome, idempotencyKey(req.headers));
   });
+
+  /** Cancel an unpaid order: stock and coupon are released. */
+  app.post('/api/orders/:id/cancel', async (req) => cancelOrder(deps, idParamSchema.parse(req.params).id));
 
   /** 202: the refund is accepted and processed asynchronously by the worker. */
   app.post('/api/orders/:id/refund', async (req, reply) => {

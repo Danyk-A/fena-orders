@@ -3,7 +3,7 @@
  * Safety net for anything a lost or never-enqueued job would otherwise leave behind.
  */
 import type { Deps } from '../../deps.js';
-import { EXPIRABLE_STATUSES } from '../../domain/order-state.js';
+import { UNPAID_STATUSES } from '../../domain/order-state.js';
 import { enqueueNotification, enqueueRefund } from '../enqueue.js';
 import { expireOrder } from './expire-order.js';
 
@@ -21,7 +21,7 @@ export async function sweep(deps: Deps) {
   const neverOrLongAgo = { OR: [{ lastEnqueuedAt: null }, { lastEnqueuedAt: { lt: staleBefore } }] };
 
   const overdue = await deps.prisma.order.findMany({
-    where: { paymentStatus: { in: [...EXPIRABLE_STATUSES] }, expiresAt: { lte: now } },
+    where: { paymentStatus: { in: [...UNPAID_STATUSES] }, expiresAt: { lte: now } },
     select: { id: true },
     take: SWEEP_BATCH_SIZE,
   });

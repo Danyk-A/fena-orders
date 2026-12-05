@@ -43,12 +43,15 @@ export default defineConfig({
       env: backendEnv,
       reuseExistingServer: false,
       timeout: 60_000,
+      // Server logs go to stdout (pino); without this a crash on CI shows only "exit code 1".
+      stdout: 'pipe',
     },
     {
       command: 'npm run dev -w frontend',
       url: webUrl,
       env: { WEB_PORT: String(E2E_WEB_PORT), API_URL: apiUrl },
       reuseExistingServer: false,
+      stdout: 'pipe',
     },
   ],
 });
